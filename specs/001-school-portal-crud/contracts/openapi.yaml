@@ -1,0 +1,499 @@
+openapi: 3.0.3
+info:
+  title: School Portal API
+  version: v0
+  description: >
+    Contracts for the School Portal CRUD Application (spec 001). Every path
+    below requires authentication (cookieAuth) unless noted; x-roles lists
+    which User.role values may call it. Derived from spec.md Functional
+    Requirements FR-001..FR-016 and data-model.md.
+servers:
+  - url: /api/v0
+
+security:
+  - cookieAuth: []
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: access_token
+      description: JWT access token, httpOnly + Secure + SameSite=Lax cookie.
+
+  schemas:
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        role: { type: string, enum: [admin, teacher, student] }
+        name: { type: string }
+        email: { type: string, format: email }
+        status: { type: string, enum: [active, suspended] }
+        teacherGroupId: { type: string, format: uuid, nullable: true }
+      required: [id, role, name, email, status]
+
+    TeacherGroup:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+      required: [id, name]
+
+    Class:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        teacherId: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string, nullable: true }
+      required: [id, teacherId, name]
+
+    Assignment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        classId: { type: string, format: uuid }
+        title: { type: string }
+        instructions: { type: string, nullable: true }
+        publishedAt: { type: string, format: date-time }
+      required: [id, classId, title, publishedAt]
+
+    Submission:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        assignmentId: { type: string, format: uuid }
+        studentId: { type: string, format: uuid }
+        body: { type: string }
+        submittedAt: { type: string, format: date-time }
+        grade: { $ref: '#/components/schemas/Grade' }
+      required: [id, assignmentId, studentId, body, submittedAt]
+
+    Grade:
+      type: object
+      properties:
+        score: { type: integer, minimum: 0, maximum: 100 }
+        feedback: { type: string, nullable: true }
+        gradedAt: { type: string, format: date-time }
+      required: [score, gradedAt]
+
+    Error:
+      type: object
+      properties:
+        message: { type: string }
+      required: [message]
+
+  responses:
+    Unauthorized:
+      description: Not signed in.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: Signed in, but role/ownership does not permit this action.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: Resource does not exist (or is outside the caller's scope).
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+
+paths:
+  # --- Auth ---
+  /auth/login:
+    post:
+      summary: Sign in with email + password
+      security: []
+      x-roles: [public]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { email: { type: string }, password: { type: string } }
+              required: [email, password]
+      responses:
+        '200': { description: Signed in; sets access/refresh cookies. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/google:
+    get:
+      summary: Redirect to Google's OAuth 2.0 consent screen
+      security: []
+      x-roles: [public]
+      responses:
+        '302': { description: Redirect to Google. }
+
+  /auth/google/callback:
+    get:
+      summary: OAuth callback — exchanges code, links/creates account, sets cookies
+      security: []
+      x-roles: [public]
+      responses:
+        '302': { description: Redirect into the app, signed in. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/logout:
+    post:
+      summary: Sign out (clears cookies)
+      responses:
+        '200': { description: Signed out. }
+
+  /auth/me:
+    get:
+      summary: Get the signed-in user's profile
+      responses:
+        '200':
+          description: Current user.
+          content: { application/json: { schema: { $ref: '#/components/schemas/User' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # --- Admin (FR-002, FR-003, FR-004) ---
+  /admin/users:
+    get:
+      summary: List all teacher/student accounts
+      x-roles: [admin]
+      responses:
+        '200':
+          description: List of users.
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/User' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      summary: Create a teacher or student account
+      x-roles: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { type: string, enum: [teacher, student] }
+                name: { type: string }
+                email: { type: string }
+                password: { type: string }
+              required: [role, name, email, password]
+      responses:
+        '201':
+          description: Created.
+          content: { application/json: { schema: { $ref: '#/components/schemas/User' } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /admin/users/{id}:
+    patch:
+      summary: Update a teacher or student account
+      x-roles: [admin]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Updated. }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      summary: Delete a teacher or student account
+      x-roles: [admin]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '204': { description: Deleted. }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /admin/users/{id}/suspend:
+    post:
+      summary: Suspend a teacher or student account (FR-004)
+      x-roles: [admin]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Suspended. }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /admin/users/{id}/unsuspend:
+    post:
+      summary: Unsuspend a teacher or student account (FR-004)
+      x-roles: [admin]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Unsuspended. }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /admin/teacher-groups:
+    get:
+      summary: List teacher groups
+      x-roles: [admin]
+      responses:
+        '200':
+          description: List of groups.
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/TeacherGroup' } } } }
+    post:
+      summary: Create a teacher group
+      x-roles: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { name: { type: string } }, required: [name] }
+      responses:
+        '201':
+          description: Created.
+          content: { application/json: { schema: { $ref: '#/components/schemas/TeacherGroup' } } }
+
+  /admin/teacher-groups/{id}:
+    patch:
+      summary: Rename a teacher group
+      x-roles: [admin]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Updated. }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      summary: Delete a teacher group (must be empty — Edge Cases)
+      x-roles: [admin]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '204': { description: Deleted. }
+        '409': { description: Group still has teachers assigned. }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # --- Teacher (FR-005..FR-008) ---
+  /teacher/classes:
+    get:
+      summary: List the signed-in teacher's own classes
+      x-roles: [teacher]
+      responses:
+        '200':
+          description: List of classes.
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Class' } } } }
+    post:
+      summary: Create a class
+      x-roles: [teacher]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { name: { type: string }, description: { type: string, nullable: true } }
+              required: [name]
+      responses:
+        '201':
+          description: Created.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Class' } } }
+
+  /teacher/classes/{id}:
+    patch:
+      summary: Update a class the teacher owns
+      x-roles: [teacher]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Updated. }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      summary: Delete a class the teacher owns
+      x-roles: [teacher]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '204': { description: Deleted. }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /teacher/classes/{id}/students:
+    post:
+      summary: Add a student to the class roster (FR-006)
+      x-roles: [teacher]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { studentId: { type: string, format: uuid } }, required: [studentId] }
+      responses:
+        '201': { description: Enrolled. }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /teacher/classes/{id}/students/{studentId}:
+    delete:
+      summary: Remove a student from the class roster (FR-006)
+      x-roles: [teacher]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: studentId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Removed (past submissions/grades retained). }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /teacher/classes/{id}/assignments:
+    post:
+      summary: Publish an assignment to the class (FR-007, immediate publish)
+      x-roles: [teacher]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { title: { type: string }, instructions: { type: string, nullable: true } }
+              required: [title]
+      responses:
+        '201':
+          description: Published.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Assignment' } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /teacher/assignments/{id}/submissions:
+    get:
+      summary: List submissions for one of the teacher's assignments
+      x-roles: [teacher]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: List of submissions.
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Submission' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /teacher/submissions/{id}/grade:
+    post:
+      summary: Grade a submission with a percentage score + feedback (FR-008)
+      x-roles: [teacher]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                score: { type: integer, minimum: 0, maximum: 100 }
+                feedback: { type: string, nullable: true }
+              required: [score]
+      responses:
+        '200':
+          description: Graded.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Grade' } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  # --- Student (FR-009..FR-011) ---
+  /student/classes:
+    get:
+      summary: List classes the signed-in student is enrolled in
+      x-roles: [student]
+      responses:
+        '200':
+          description: List of classes.
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Class' } } } }
+
+  /student/assignments:
+    get:
+      summary: List assignments published to the student's enrolled classes
+      x-roles: [student]
+      responses:
+        '200':
+          description: List of assignments.
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Assignment' } } } }
+
+  /student/assignments/{id}/submissions:
+    post:
+      summary: Submit (or resubmit, if not yet graded) text work (FR-010)
+      x-roles: [student]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { body: { type: string } }, required: [body] }
+      responses:
+        '201':
+          description: Submitted.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Submission' } } }
+        '403': { description: Not enrolled in this assignment's class. }
+
+  /student/submissions:
+    get:
+      summary: List the student's own submissions with grades/feedback (FR-011)
+      x-roles: [student]
+      responses:
+        '200':
+          description: List of submissions.
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Submission' } } } }
+
+  # --- School Statistics API (FR-014, FR-015) ---
+  /stats/average-grades:
+    get:
+      summary: Overall average grade across all classes
+      x-roles: [admin, teacher, student]
+      responses:
+        '200':
+          description: Average grade.
+          content:
+            application/json:
+              schema: { type: object, properties: { average: { type: number, nullable: true } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /stats/average-grades/{id}:
+    get:
+      summary: Average grade for one class
+      x-roles: [admin, teacher, student]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: Average grade for the class.
+          content:
+            application/json:
+              schema: { type: object, properties: { average: { type: number, nullable: true } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /stats/teacher-names:
+    get:
+      summary: Names of all teachers
+      x-roles: [admin, teacher, student]
+      responses:
+        '200':
+          description: List of names.
+          content: { application/json: { schema: { type: array, items: { type: string } } } }
+
+  /stats/student-names:
+    get:
+      summary: Names of all students
+      x-roles: [admin, teacher, student]
+      responses:
+        '200':
+          description: List of names.
+          content: { application/json: { schema: { type: array, items: { type: string } } } }
+
+  /stats/classes:
+    get:
+      summary: List of all classes
+      x-roles: [admin, teacher, student]
+      responses:
+        '200':
+          description: List of classes.
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Class' } } } }
+
+  /stats/classes/{id}:
+    get:
+      summary: Roster of students in a class
+      x-roles: [admin, teacher, student]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200':
+          description: List of students.
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/User' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # --- Chatbot (FR-016, extra credit, isolated module) ---
+  /chatbot/ask:
+    post:
+      summary: Ask the chatbot a basic question about the signed-in user's own data
+      x-roles: [admin, teacher, student]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { question: { type: string } }, required: [question] }
+      responses:
+        '200':
+          description: Answer.
+          content:
+            application/json:
+              schema: { type: object, properties: { answer: { type: string } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
